@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Cassini–Huygens 历史飞行数据 · 3D 轨迹可视化 (1997–2017)</title>
-<link rel="stylesheet" href="css/style.css?v=20261114b">
+<link rel="stylesheet" href="css/style.css?v=20261114e">
 </head>
 <body>
 <div id="app">
@@ -52,6 +52,11 @@
         <div class="set-row">
           <input type="range" id="hdr-ev" min="-2" max="2" step="0.1" value="0" title="手动曝光补偿：叠在自动曝光上的正负档（±2 EV）" style="width:100%;accent-color:#8fa3bf">
         </div>
+        <div class="set-row">
+          <span>HDR 安全模式</span>
+          <button class="switch" id="hdr-safe-btn" role="switch" aria-checked="false" title="黑块急救：HDR 不再使用全分辨率 16F 离屏缓冲，改走「直绘 + 画布泛光」回退链（部分驱动上 16F 离屏缓冲会整块返回零值，表现为屏幕上的黑色方块）。开启后若黑块消失，说明问题在离屏缓冲，请回报"></button>
+        </div>
+        <div class="set-hint">按 <b>F9</b> 取证；<b>Shift</b>+点击黑块点名判读</div>
         <div class="set-label">标签</div>
         <div class="set-row">
           <span>天体标签</span>
@@ -241,6 +246,6 @@
     </div>
   </div>
 
-<script src="js/loader.js?v=20261114c"></script>
+<script src="js/loader.js?v=20261114g"></script>
 </body>
 </html>

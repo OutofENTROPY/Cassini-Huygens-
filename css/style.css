@@ -210,6 +210,35 @@ body { touch-action: manipulation; }
   gap: 10px; padding: 1px 2px;
   font-size: 12.5px; font-weight: 500; color: var(--text);
 }
+/* 行下说明文字（如「HDR 安全模式」下方的 F9 取证提示）：比正文小一号、弱色 */
+.set-hint {
+  margin: -2px 2px 2px;
+  font-size: 10.6px; line-height: 1.5; color: var(--text-dim);
+}
+.set-hint b { color: var(--text-2); font-weight: 600; }
+
+/* F9 黑块取证结论（scene.js 的 runDiag 派发 cassini-diag 事件）：底部居中
+   浮层，7s 自动淡出。只在用户主动按 F9 时出现，不参与常规 HUD 刷新。 */
+#diag-toast {
+  position: fixed; left: 50%; bottom: 96px; transform: translate(-50%, 8px);
+  max-width: min(74vw, 620px);
+  padding: 9px 15px; border-radius: 10px;
+  background: var(--panel-strong);
+  border: 1px solid var(--stroke-strong);
+  color: var(--text); font-size: 12.4px; line-height: 1.6;
+  text-align: center;
+  opacity: 0; pointer-events: none; z-index: 90;
+  transition: opacity .25s var(--ease), transform .25s var(--ease);
+  backdrop-filter: var(--blur-btn); -webkit-backdrop-filter: var(--blur-btn);
+  box-shadow: var(--shadow-1);
+}
+#diag-toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* 命中零块：红边，提示「确实有块且位置已知」 */
+#diag-toast.bad { border-color: rgba(255, 107, 107, 0.55); }
+@media (prefers-reduced-motion: reduce) {
+  #diag-toast { transition: opacity .25s linear; transform: translate(-50%, 0); }
+}
+
 /* 行首标签 + 内联说明钮（如 HDR 行：文字与 ⓘ 贴排，右侧留给开关） */
 .row-label {
   display: inline-flex; align-items: center; gap: 6px;
@@ -346,6 +375,16 @@ body.hud-open #hud {
 #hud-vel { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
 #hud-render { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
 #hud-render b { color: var(--text); font-weight: 500; }
+/* WebGL 上下文丢失提示（scene.js 的 lost 监听给 body 挂 .gl-lost）：
+   徽标末尾闪烁 ⚠ GL。**判据**：黑块/画面冻结与该标记同时出现 → 故障在上下文
+   或宿主合成层，不在渲染链（渲染链 634 帧黑块扫描 0 命中，见 2026-11-14 日志）。 */
+body.gl-lost #hud-render::after {
+  content: ' ⚠ GL';
+  color: #ff6b6b; font-weight: 600;
+  animation: gl-lost-blink 1.1s steps(2, start) infinite;
+}
+@keyframes gl-lost-blink { to { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { body.gl-lost #hud-render::after { animation: none; } }
 
 /* ---------- 天体朝向与自转状态 ---------- */
 #body-info {

@@ -200,6 +200,20 @@
     syncRenderBadge();
   });
 
+  // HDR 安全模式（黑块急救）：跳过全分辨率 16F rtScene，HDR 改走「材质注入直绘 +
+  // 画布副本泛光」回退链。8px cell 零块检测证明黑块只在 HDR 下出现且是屏幕对齐
+  // 矩形 → 首个嫌疑就是这条链里唯一的全分辨率 16F RT，用户一键即可验证/规避。
+  const hdrSafeBtn = document.getElementById('hdr-safe-btn');
+  if (hdrSafeBtn) {
+    hdrSafeBtn.addEventListener('click', () => {
+      const on = scene.setHdrSafeMode(!scene.hdrSafeMode);
+      hdrSafeBtn.classList.toggle('on', on);
+      hdrSafeBtn.setAttribute('aria-checked', String(on));
+      _lastPathLabel = null;   // 徽标立刻改写（RT ↔ 回退·安全）
+      syncRenderBadge();
+    });
+  }
+
   // HDR 手动曝光补偿（±2 EV，叠在自动曝光上；scene.hdrCfg.ev 即时生效）
   const hdrEv = document.getElementById('hdr-ev');
   const hdrEvVal = document.getElementById('hdr-ev-val');
@@ -298,6 +312,36 @@
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !hdrInfoCard.classList.contains('hidden')) setHdrInfo(false);
+    // F9：黑块取证（画布 / rtLDR 零块检测 + 命中时下载画布快照）——见 scene.diagBlack
+    if (e.key === 'F9') { e.preventDefault(); scene.diagBlack(); }
+  });
+
+  // Shift + 点击画面：单点取证（画布该点像素 + 最上层 DOM 元素）。
+  // capture 阶段拦下并阻止冒泡，避免同时触发相机拖拽。
+  window.addEventListener('mousedown', (e) => {
+    if (!e.shiftKey || e.button !== 0) return;
+    const cv = scene.rendererRef && scene.rendererRef.domElement;
+    if (!cv || e.target !== cv) return;
+    e.preventDefault();
+    e.stopPropagation();
+    scene.diagAt(e.clientX, e.clientY);
+  }, true);
+
+  // F9 取证结论浮层：scene.runDiag 派发 cassini-diag —— 7s 自动淡出。
+  // 只在用户主动取证时出现，不参与常规 HUD 刷新，也不触碰事件卡的折叠状态。
+  window.addEventListener('cassini-diag', (ev) => {
+    const d = ev.detail || {};
+    let el = document.getElementById('diag-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'diag-toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = d.text || '';
+    el.classList.add('show');
+    el.classList.toggle('bad', !!d.bad);
+    clearTimeout(el._hide);
+    el._hide = setTimeout(() => el.classList.remove('show'), 7000);
   });
 
   // HUD
@@ -523,7 +567,8 @@
     if ((frame++ & 3) === 0) {
       // HDR 管线激活态跟帧同步进徽标（值变才写 DOM；scene.hdrPathActive 为上一帧态）
       if (hdrOn && scene.hdrPathActive !== undefined) {
-        const pl = scene.hdrPathActive ? 'RT' : '回退';
+        // 安全模式（不建全分辨率 16F rtScene）单独标注，截图可自证跑的是哪条链
+        const pl = scene.hdrSafeMode ? '回退·安全' : (scene.hdrPathActive ? 'RT' : '回退');
         if (pl !== _lastPathLabel) { _lastPathLabel = pl; syncRenderBadge(pl); }
       }
       const ds = fmtDate(t);
