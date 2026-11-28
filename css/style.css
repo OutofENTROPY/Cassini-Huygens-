@@ -3,6 +3,71 @@
    · 主色 HyperOS 蓝 #3482FF（激活 / 进度 / 强调），辅色卡西尼橙（事件 / 播放态 / 速率）
    · 表面 = 深色中性玻璃（近黑半透明 + 背景模糊），星野上保持稳定对比
    · 圆角体系小中大 + 胶囊，扁平低辉光，MiSans 字阶 */
+/* ============ 自托管字体（离线可用，SIL OFL 1.1，许可证见 fonts/OFL.txt）============
+   · Cascadia Mono：官方 woff2 子集（latin / greek / symbols2 × 400/600/700），负责拉丁、
+     希腊字母、制表符与基础符号。它没有 CJK 字形。
+   · Noto Sans SC：只保留本站实际出现的 1375 个非 ASCII 字符（1288 汉字 + 标点符号），
+     负责中文，以及 Cascadia 缺失的箭头/数学/圈码/警告等符号。
+   unicode-range 与官方子集一一对应：浏览器按字符挑文件，本族无字形时向下一族回退。 */
+@font-face {
+  font-family: 'Cascadia Mono Web'; font-style: normal; font-weight: 400; font-display: swap;
+  src: url('../fonts/cascadia-mono-latin-400.woff2') format('woff2');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: 'Cascadia Mono Web'; font-style: normal; font-weight: 600; font-display: swap;
+  src: url('../fonts/cascadia-mono-latin-600.woff2') format('woff2');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: 'Cascadia Mono Web'; font-style: normal; font-weight: 700; font-display: swap;
+  src: url('../fonts/cascadia-mono-latin-700.woff2') format('woff2');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: 'Cascadia Mono Web'; font-style: normal; font-weight: 400; font-display: swap;
+  src: url('../fonts/cascadia-mono-greek-400.woff2') format('woff2');
+  unicode-range: U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF;
+}
+@font-face {
+  font-family: 'Cascadia Mono Web'; font-style: normal; font-weight: 600; font-display: swap;
+  src: url('../fonts/cascadia-mono-greek-600.woff2') format('woff2');
+  unicode-range: U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF;
+}
+@font-face {
+  font-family: 'Cascadia Mono Web'; font-style: normal; font-weight: 700; font-display: swap;
+  src: url('../fonts/cascadia-mono-greek-700.woff2') format('woff2');
+  unicode-range: U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF;
+}
+@font-face {
+  font-family: 'Cascadia Mono Web'; font-style: normal; font-weight: 400; font-display: swap;
+  src: url('../fonts/cascadia-mono-symbols2-400.woff2') format('woff2');
+  unicode-range: U+2000-2001,U+2004-2008,U+200A,U+23B8-23BD,U+2500-259F;
+}
+@font-face {
+  font-family: 'Cascadia Mono Web'; font-style: normal; font-weight: 600; font-display: swap;
+  src: url('../fonts/cascadia-mono-symbols2-600.woff2') format('woff2');
+  unicode-range: U+2000-2001,U+2004-2008,U+200A,U+23B8-23BD,U+2500-259F;
+}
+@font-face {
+  font-family: 'Cascadia Mono Web'; font-style: normal; font-weight: 700; font-display: swap;
+  src: url('../fonts/cascadia-mono-symbols2-700.woff2') format('woff2');
+  unicode-range: U+2000-2001,U+2004-2008,U+200A,U+23B8-23BD,U+2500-259F;
+}
+/* 中文兜底：不设 unicode-range —— 只有前一族没有字形时才会走到这里 */
+@font-face {
+  font-family: 'Noto Sans SC Web'; font-style: normal; font-weight: 400; font-display: swap;
+  src: url('../fonts/noto-sans-sc-subset-400.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Sans SC Web'; font-style: normal; font-weight: 600; font-display: swap;
+  src: url('../fonts/noto-sans-sc-subset-600.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Sans SC Web'; font-style: normal; font-weight: 700; font-display: swap;
+  src: url('../fonts/noto-sans-sc-subset-700.woff2') format('woff2');
+}
+
 :root {
   --bg: #000000;
 
@@ -40,6 +105,10 @@
   --shadow-2: 0 14px 48px rgba(0, 0, 0, 0.50);
   --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
   --spring: cubic-bezier(0.34, 1.35, 0.64, 1);
+
+  /* 全站等宽：Cascadia Mono（自托管子集）+ Noto Sans SC 子集兜中文；
+     后面的本机字体只在字体文件加载失败时生效 */
+  --font-mono: 'Cascadia Mono Web', 'Noto Sans SC Web', 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace;
 }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
@@ -48,7 +117,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg);
 }
 body {
   position: fixed; inset: 0;
-  font-family: "MiSans", "MiSans VF", "HarmonyOS Sans SC", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-family: var(--font-mono);
   color: var(--text);
   user-select: none;
   -webkit-user-select: none;
@@ -588,7 +657,7 @@ body.event-open:not(.event-folded) #event-fab {
 }
 #time-date, #time-hm {
   width: 12ch;
-  font-family: Consolas, 'SF Mono', 'Cascadia Mono', monospace;
+  font-family: var(--font-mono);
   font-size: 13px; font-weight: 600; line-height: 1;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -713,7 +782,7 @@ body.event-open:not(.event-folded) #event-fab {
 }
 #rate-label {
   font-size: 10px; font-weight: 600; color: var(--accent2); letter-spacing: 2px;
-  font-family: Consolas, 'SF Mono', monospace;
+  font-family: var(--font-mono);
   text-align: center;
 }
 
@@ -890,7 +959,7 @@ body.event-open:not(.event-folded) #event-fab {
    动态设定（事件跟随 250ms / 爬行补位最长 2.6s），事件到来即校正到真实位置 */
 /* 启动页全部文字统一为 LOADING 那套等宽字体（数字/字母等宽 → 字节数与速度
    不会因为换字符而左右抖；中文由系统 CJK 字体接管，字号不变） */
-#loading { font-family: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace; }
+#loading { font-family: var(--font-mono); }
 #loadbars { width: min(320px, 74vw); display: flex; flex-direction: column; gap: 9px; }
 .load-row { display: flex; align-items: center; gap: 10px; }
 .load-row.main { margin-bottom: -2px; }
@@ -1007,7 +1076,7 @@ body.event-open:not(.event-folded) #event-fab {
      首字母 L / 尾字母 G 压在条的两个边界上，字母间距随跨度收窄 */
   width: calc(min(320px, 74vw) - 108px);
   display: flex; justify-content: space-between;
-  font-family: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 38px; font-weight: 700; color: var(--text-dim);
   text-transform: uppercase;
 }
