@@ -888,13 +888,16 @@ body.event-open:not(.event-folded) #event-fab {
    fill 只动 transform: scaleX 且 will-change 提升为独立合成层——启动期主线程
    被数十 MB 数据脚本 eval 占满时依然平滑；transition 时长由 loader 按事件
    动态设定（事件跟随 250ms / 爬行补位最长 2.6s），事件到来即校正到真实位置 */
+/* 启动页全部文字统一为 LOADING 那套等宽字体（数字/字母等宽 → 字节数与速度
+   不会因为换字符而左右抖；中文由系统 CJK 字体接管，字号不变） */
+#loading { font-family: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace; }
 #loadbars { width: min(320px, 74vw); display: flex; flex-direction: column; gap: 9px; }
 .load-row { display: flex; align-items: center; gap: 10px; }
 .load-row.main { margin-bottom: -2px; }
 .load-bar {
   flex: 1; height: 9px; border-radius: 5px; overflow: hidden;
   background: rgba(52, 130, 255, .10);
-  display: flex;                       /* 分段槽并排（仅主条），宽度 = 字节占比 */
+  display: flex;                       /* 分段槽并排（仅主条），宽度 = 预计耗时占比 */
   gap: 2px;                            /* 段间 2px 间隙（宽度已在 JS 侧扣除） */
 }
 .load-bar.thin { flex: 1; }
@@ -904,6 +907,21 @@ body.event-open:not(.event-folded) #event-fab {
   transform: scaleX(0); transform-origin: left center;
   will-change: transform;
   transition: transform 350ms cubic-bezier(.25, .1, .25, 1);
+  position: relative; overflow: hidden;   /* 裁掉头部光晕（否则会漏到未填充区） */
+}
+/* 填充头部的呼吸光晕：启动期主线程被长任务占满时，进度可能停住不动，
+ * 这颗光晕（纯 opacity 动画，合成器线程）仍在呼吸 → 「还在干活」的信号。
+ * 只做 opacity，不参与布局，也不受主线程冻结影响 */
+.load-fill::after {
+  content: '';
+  position: absolute; top: 0; bottom: 0; right: 0; width: 34px;
+  background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.55) 62%, rgba(255,255,255,.12));
+  pointer-events: none;
+  animation: head-breathe 1.8s ease-in-out infinite;
+}
+@keyframes head-breathe {
+  0%, 100% { opacity: .16; }
+  50%      { opacity: .72; }
 }
 /* 主条两侧标签等宽 → 条恒在容器正中：左 = 白色实时百分比，右 = 灰色满刻度 100% */
 .load-pct {
@@ -913,7 +931,71 @@ body.event-open:not(.event-folded) #event-fab {
 }
 .load-pct.cur { color: #ffffff; text-align: right; }
 .load-pct.max { color: var(--text-dim); text-align: left; }
-.load-stage { font-size: 11px; color: var(--text-dim); opacity: .75; text-align: center; margin-top: -6px; }
+/* 阶段文字两行：主行 = 在做什么（换行时交叉淡入），副行 = 文件名 / 字节 / 速度 / 剩余 */
+.load-stage {
+  /* 高度写死 = 阶段行 16 + 2 + 4 行列表 55 + 3 + 汇总行 13 = 89px。
+     整列是 flex 居中的：这个块一变高变矮，整个居中块会重新居中，主条/细条跟着
+     上下跳（实测第 4 行出现时跳 7px）。行数已固定填满 4 槽，这里再锁死高度，
+     启动全程所有条的 y 坐标都是常量。 */
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  height: 89px; margin-top: -2px; text-align: center;
+}
+#load-stage {
+  font-size: 11px; line-height: 16px; color: var(--text-dim); opacity: .85;
+  letter-spacing: .3px; white-space: nowrap;
+}
+#load-stage.swap { animation: stage-in .26s var(--ease) both; }
+@keyframes stage-in {
+  /* 只淡入、不位移：阶段行一动，整屏最显眼的那行字就在跳 */
+  from { opacity: 0; }
+  to   { opacity: .85; }
+}
+#load-detail {
+  /* 列表贴顶、汇总行贴底：新增/移除行只在中间吃掉空隙，任何元素都不移动 */
+  flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  width: 100%; max-width: 100%;
+  font-size: 10px; color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  transition: opacity .25s;
+}
+/* 多行列表：4 槽（3 路下载 + 1 行「解析中 / 最近完成」），高度由 .load-stage
+   的直角高度锁定，行数变化不改变外部布局 */
+#ld-items {
+  display: flex; flex-direction: column; gap: 1px;
+  width: 100%;
+  /* 与主条同宽同起点：左右各让开 44px 标签 + 10px 间隙，列表像刻在条子下方 */
+  padding: 0 54px; box-sizing: border-box;
+}
+#ld-items.collapsed { display: none; }
+/* 窄屏（手机）条本身只有 ~74vw，再让开 54px 两侧就没地方放文件名了 */
+@media (max-width: 520px) {
+  #ld-items { padding: 0 4px; }
+}
+.ld-item {
+  display: flex; align-items: baseline; gap: 8px;
+  font-size: 10px; line-height: 13px; opacity: .62;
+  animation: ld-in .22s var(--ease) backwards;
+}
+/* 只写 from（opacity 0），终止态回到元素自身的 .62 —— 若写 to{opacity:1}
+   配 fill both，会把 .62 覆盖成满亮度 */
+@keyframes ld-in { from { opacity: 0; } }
+.ld-name {
+  flex: 1 1 auto; min-width: 0; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ld-num { flex: 0 0 auto; text-align: right; font-variant-numeric: tabular-nums; opacity: .8; }
+.ld-item.ev { color: #cfdcef; opacity: .9; }
+.ld-item.done { opacity: .38; }
+.ld-item.ev .ld-num { opacity: 1; }
+#ld-meta {
+  margin-top: auto;                /* 汇总行始终贴底：行数变化只在中间吃空隙 */
+  line-height: 13px; min-height: 13px;   /* 空文案也占一行：否则第一行字出现时会顶 13px */
+  opacity: .62;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: opacity .25s;
+}
+#ld-meta.empty { opacity: 0; }
 /* 标签 44px = 主行百分比标签宽度，保证细条与主条左右边界对齐 */
 .load-lbl { font-size: 11px; color: var(--text-dim); width: 44px; flex: 0 0 auto; white-space: nowrap; }
 .load-subpct { font-size: 11px; color: var(--text-dim); min-width: 44px; text-align: left; font-variant-numeric: tabular-nums; }

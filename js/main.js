@@ -528,6 +528,7 @@
 
   // ---------- 主循环 ----------
   let lastT = performance.now();
+  let firstFrameSent = false;   // 加载页：首帧已渲染信号（只发一次）
   let frame = 0;
   let _lastPathLabel = null;   // HUD 徽标 HDR 路径标签缓存（值变才写 DOM，20261010m）
   const bodyWorldCache = {};
@@ -638,6 +639,12 @@
           biSpinRow.lastElementChild.textContent = ang.toFixed(1) + '°（西经）';
         }
       }
+    }
+    // 首帧收尾：本帧已经跑完更新与渲染，画面即将上屏——加载页据此判定
+    // 「真的能看了」再淡出（旧版在首个 rAF 之前就 finish，等于没验证渲染）
+    if (!firstFrameSent) {
+      firstFrameSent = true;
+      if (window.CassiniLoader) window.CassiniLoader.firstFrame();
     }
     requestAnimationFrame(loop);
   }

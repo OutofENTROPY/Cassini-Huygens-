@@ -1461,6 +1461,9 @@
     if (window.CassiniLoader) window.CassiniLoader.texStart(name);
     const tex = texLoader().load(url, () => {
       if (window.CassiniLoader) window.CassiniLoader.texDone(name);
+    }, undefined, () => {
+      // 失败也计程：旧版只接 onLoad，任一张贴图 404/超时会让加载页永久停在 99%
+      if (window.CassiniLoader) window.CassiniLoader.texFail(name);
     });
     tex.encoding = THREE.sRGBEncoding;
     if (aniso) tex.anisotropy = aniso;
