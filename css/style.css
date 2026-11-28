@@ -894,7 +894,7 @@ body.event-open:not(.event-folded) #event-fab {
 .load-bar {
   flex: 1; height: 9px; border-radius: 5px; overflow: hidden;
   background: rgba(52, 130, 255, .10);
-  display: flex;                       /* 分段槽并排（仅主条），宽度 = 字节占比 */
+  display: flex;                       /* 分段槽并排（仅主条），宽度 = 预计耗时占比 */
   gap: 2px;                            /* 段间 2px 间隙（宽度已在 JS 侧扣除） */
 }
 .load-bar.thin { flex: 1; }
@@ -904,6 +904,21 @@ body.event-open:not(.event-folded) #event-fab {
   transform: scaleX(0); transform-origin: left center;
   will-change: transform;
   transition: transform 350ms cubic-bezier(.25, .1, .25, 1);
+  position: relative; overflow: hidden;   /* 裁掉头部光晕（否则会漏到未填充区） */
+}
+/* 填充头部的呼吸光晕：启动期主线程被长任务占满时，进度可能停住不动，
+ * 这颗光晕（纯 opacity 动画，合成器线程）仍在呼吸 → 「还在干活」的信号。
+ * 只做 opacity，不参与布局，也不受主线程冻结影响 */
+.load-fill::after {
+  content: '';
+  position: absolute; top: 0; bottom: 0; right: 0; width: 34px;
+  background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.55) 62%, rgba(255,255,255,.12));
+  pointer-events: none;
+  animation: head-breathe 1.8s ease-in-out infinite;
+}
+@keyframes head-breathe {
+  0%, 100% { opacity: .16; }
+  50%      { opacity: .72; }
 }
 /* 主条两侧标签等宽 → 条恒在容器正中：左 = 白色实时百分比，右 = 灰色满刻度 100% */
 .load-pct {
@@ -913,7 +928,27 @@ body.event-open:not(.event-folded) #event-fab {
 }
 .load-pct.cur { color: #ffffff; text-align: right; }
 .load-pct.max { color: var(--text-dim); text-align: left; }
-.load-stage { font-size: 11px; color: var(--text-dim); opacity: .75; text-align: center; margin-top: -6px; }
+/* 阶段文字两行：主行 = 在做什么（换行时交叉淡入），副行 = 文件名 / 字节 / 速度 / 剩余 */
+.load-stage {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  margin-top: -2px; min-height: 30px; text-align: center;
+}
+#load-stage {
+  font-size: 11px; color: var(--text-dim); opacity: .85;
+  letter-spacing: .3px; white-space: nowrap;
+}
+#load-stage.swap { animation: stage-in .26s var(--ease) both; }
+@keyframes stage-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to   { opacity: .85; transform: none; }
+}
+#load-detail {
+  font-size: 10px; color: var(--text-dim); opacity: .62;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: opacity .25s;
+}
+#load-detail.empty { opacity: 0; }
 /* 标签 44px = 主行百分比标签宽度，保证细条与主条左右边界对齐 */
 .load-lbl { font-size: 11px; color: var(--text-dim); width: 44px; flex: 0 0 auto; white-space: nowrap; }
 .load-subpct { font-size: 11px; color: var(--text-dim); min-width: 44px; text-align: left; font-variant-numeric: tabular-nums; }
