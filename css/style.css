@@ -933,7 +933,6 @@ body.event-open:not(.event-folded) #event-fab {
 .load-pct.max { color: var(--text-dim); text-align: left; }
 /* 阶段文字两行：主行 = 在做什么（换行时交叉淡入），副行 = 文件名 / 字节 / 速度 / 剩余 */
 .load-stage {
-<<<<<<< HEAD
   /* 高度写死 = 阶段行 16 + 2 + 4 行列表 55 + 3 + 汇总行 13 = 89px。
      整列是 flex 居中的：这个块一变高变矮，整个居中块会重新居中，主条/细条跟着
      上下跳（实测第 4 行出现时跳 7px）。行数已固定填满 4 槽，这里再锁死高度，
@@ -943,18 +942,10 @@ body.event-open:not(.event-folded) #event-fab {
 }
 #load-stage {
   font-size: 11px; line-height: 16px; color: var(--text-dim); opacity: .85;
-=======
-  display: flex; flex-direction: column; align-items: center; gap: 2px;
-  margin-top: -2px; min-height: 30px; text-align: center;
-}
-#load-stage {
-  font-size: 11px; color: var(--text-dim); opacity: .85;
->>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
   letter-spacing: .3px; white-space: nowrap;
 }
 #load-stage.swap { animation: stage-in .26s var(--ease) both; }
 @keyframes stage-in {
-<<<<<<< HEAD
   /* 只淡入、不位移：阶段行一动，整屏最显眼的那行字就在跳 */
   from { opacity: 0; }
   to   { opacity: .85; }
@@ -1005,18 +996,6 @@ body.event-open:not(.event-folded) #event-fab {
   transition: opacity .25s;
 }
 #ld-meta.empty { opacity: 0; }
-=======
-  from { opacity: 0; transform: translateY(3px); }
-  to   { opacity: .85; transform: none; }
-}
-#load-detail {
-  font-size: 10px; color: var(--text-dim); opacity: .62;
-  font-variant-numeric: tabular-nums;
-  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  transition: opacity .25s;
-}
-#load-detail.empty { opacity: 0; }
->>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
 /* 标签 44px = 主行百分比标签宽度，保证细条与主条左右边界对齐 */
 .load-lbl { font-size: 11px; color: var(--text-dim); width: 44px; flex: 0 0 auto; white-space: nowrap; }
 .load-subpct { font-size: 11px; color: var(--text-dim); min-width: 44px; text-align: left; font-variant-numeric: tabular-nums; }
