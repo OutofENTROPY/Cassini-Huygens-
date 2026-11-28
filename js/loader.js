@@ -22,12 +22,15 @@
  *  「预测时长」预排一次 transition：任务期间由合成器自己走完，任务返回后用
  *  实测值校正。填充头部带一颗呼吸光晕（纯 CSS 动画），条子被冻住时界面
  *  仍有「在工作」的视觉信号。
+<<<<<<< HEAD
  *
  * 文案：下载期是 3 路并发，所以**不写「当前正在下载某文件」**（旧版按字节事件
  *  切标签，贴图与轨道同时在传 → 文案与速度每秒翻好几次）。现在阶段行恒定，
  *  每个在传文件各占一行（名称 + 自身字节），第 4 行依次留给「正在解析 / 最近
  *  完成」——列表始终 4 行填满，配合 CSS 里锁死的块高度，条子全程不会位移；
  *  速度只用一条聚合值（全部流字节总量 / 墙钟，1.5 s 窗 + 重平滑 + 0.5 刻度）。
+=======
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
  *
  * 在线版：XHR 3 路并发下载真实字节进度，按 manifest 顺序经间接 eval 执行
  *（全局作用域语义与 <script> 一致）；file:// 或 XHR 失败：回退为 <script src>
@@ -144,8 +147,12 @@
   var loadingEl = document.getElementById('loading');
   var textEl = document.getElementById('loading-text');
   var stageEl = document.getElementById('load-stage');
+<<<<<<< HEAD
   var itemsEl = document.getElementById('ld-items');
   var metaEl = document.getElementById('ld-meta');
+=======
+  var detailEl = document.getElementById('load-detail');
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
   var mainBarEl = document.getElementById('loadbar-main');
   var pctEl = document.getElementById('load-pct');
   var texFillEl = document.getElementById('loadbar-tex-fill');
@@ -180,14 +187,22 @@
     stageEl.classList.add('swap');
   }
   function setDetail(text) {
+<<<<<<< HEAD
     // 只负责底部那一行；列表内容由 refreshText 统一渲染（高度恒定，不随阶段伸缩）
     setMeta(text);
+=======
+    if (text === lastDetail) return;
+    lastDetail = text;
+    detailEl.textContent = text;
+    detailEl.classList.toggle('empty', !text);
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
   }
 
   /* 单调爬行：目标必须 ≥ 当前显示值；只写 transform（合成器动画，
    * 主线程被 eval 占满时仍由合成器推进） */
   function paintFill(el, frac) {
     el.style.transform = 'scaleX(' + frac.toFixed(4) + ')';
+<<<<<<< HEAD
   }
   function show(k, target, ms, ease) {
     var g = GROUPS[k];
@@ -453,6 +468,129 @@
     }
   }
 
+=======
+  }
+  function show(k, target, ms, ease) {
+    var g = GROUPS[k];
+    target = Math.min(1, Math.max(0, target));
+    if (target > g.disp) g.disp = target;
+    var el = fills[k];
+    el.style.transitionDuration = (ms || 0) + 'ms';
+    el.style.transitionTimingFunction = ease || 'cubic-bezier(.25,.1,.25,1)';
+    paintFill(el, g.disp);
+    paint();
+  }
+  var CEIL = 0.99;    // 未全部完成时的天花板
+  function groupFill(g) {
+    var f = g.prior > 0 ? g.done / g.prior : 1;
+    return g.complete ? 1 : Math.min(CEIL, f);
+  }
+
+  /* ---------- 百分比 / 速度 / 剩余时间 ---------- */
+  var shownPct = -1;
+  var hist = [{ t: 0, w: 0 }];          // 工作量-时间采样，用于速率与剩余时间
+  var speedEMA = 0, lastSpeedT = 0;
+  var etaMs = -1, etaSuffix = '';
+
+  function doneTotal() {
+    var s = 0;
+    ORDER.forEach(function (k) { s += GROUPS[k].done; });
+    return s;
+  }
+  function remainingW() {
+    var s = 0;
+    ORDER.forEach(function (k) {
+      var g = GROUPS[k];
+      if (!g.complete) s += Math.max(0, g.prior - g.done);
+    });
+    return s;
+  }
+  function trackRate() {
+    var t = now(), w = doneTotal();
+    var last = hist[hist.length - 1];
+    if (t - last.t >= 200) {
+      hist.push({ t: t, w: w });
+      if (hist.length > 12) hist.shift();
+    }
+    // ~1.2 s 滑窗速率（ms 工作量 / ms 墙钟）
+    var ref = hist[0];
+    for (var i = hist.length - 1; i >= 0; i--) {
+      if (t - hist[i].t >= 1200) { ref = hist[i]; break; }
+    }
+    var dt = t - ref.t, dw = w - ref.w;
+    if (dt > 300 && dw > 0) etaMs = remainingW() / (dw / dt);
+  }
+  function fmtEta(ms) {
+    if (!isFinite(ms) || ms <= 0) return '';
+    var s = Math.round(ms / 1000);
+    if (s <= 0) return '';
+    if (s < 60) return '约 ' + s + ' 秒';
+    return '约 ' + Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+  }
+  function fmtMB(b) {
+    return (b / 1048576).toFixed(b < 10485760 ? 1 : 0);
+  }
+
+  function paint() {
+    var p = 0;
+    ORDER.forEach(function (k) { p += GROUPS[k].slot * GROUPS[k].disp; });
+    trackRate();
+    var all = allDone();
+    if (!all) p = Math.min(p, CEIL);
+    var pct = all ? 100 : Math.floor(p * 100 + 1e-6);
+    if (pct !== shownPct) { shownPct = pct; pctEl.textContent = pct + '%'; }
+    etaSuffix = (all || etaMs < 0 || !isFinite(etaMs)) ? '' : fmtEta(etaMs);
+  }
+
+  /* ---------- 阶段文字 ---------- */
+  var curFile = null, curAction = null;   // 'dl' | 'ev'
+  function stageFor(k, action) {
+    var g = GROUPS[k];
+    return action === 'ev' ? g.ev : g.dl;
+  }
+  function refreshText() {
+    if (finished) return;
+    if (!dlDone) {
+      // 阶段行跟随「当前正在下载/解析的那一项」；文件切换才更新（三路并发时
+      // 跟字节事件会高频跳变）
+      var k = curFile ? curFile.group : null;
+      if (!k) {
+        for (var i = 0; i < ORDER.length; i++) {
+          if (!GROUPS[ORDER[i]].complete) { k = ORDER[i]; break; }
+        }
+      }
+      setStage(k ? stageFor(k, curAction || 'dl') : '正在准备…');
+      if (!curFile) { setDetail(''); return; }
+      var bits = [curFile.name];
+      if (curAction === 'dl' && byteProgress) {
+        // 显示**当前文件**的字节，不是整组字节：标签是文件名，配整组数字会读错
+        var got = Math.min(curFile.bytes, bytesSeen[curFile.idx] || 0);
+        bits.push(fmtMB(got) + ' / ' + fmtMB(curFile.bytes) + ' MB');
+        if (speedEMA > 0) bits.push((speedEMA / 1048576).toFixed(1) + ' MB/s');
+        if (etaSuffix) bits.push(etaSuffix);
+      } else {
+        // file:// 回退：<script> 注入拿不到字节进度，只报体积（不编数字）
+        bits.push(fmtMB(curFile.bytes) + ' MB');
+        if (etaSuffix) bits.push(etaSuffix);
+      }
+      setDetail(bits.join(' · '));
+      return;
+    }
+    // 收尾阶段：主行说在做什么，副行说做到哪了
+    if (!sceneDone) {
+      setStage('构建场景');
+      setDetail('天体几何 · 材质 · 轨道线');
+    } else {
+      setStage('解析资源');
+      var sub = [];
+      if (texTotal) sub.push('纹理 ' + texDoneCount + '/' + texTotal);
+      sub.push(modelFrac >= 1 ? '模型 就绪' : (modelFrac > 0 ? '模型 解析中' : '模型 等待中'));
+      if (etaSuffix && !allDone()) sub.push(etaSuffix);
+      setDetail(sub.join(' · '));
+    }
+  }
+
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
   /* ---------- 并行细条 ---------- */
   var texInitiated = {}, texDone = {}, texTotal = 0, texDoneCount = 0;
   var texTimeout = false;
@@ -488,8 +626,11 @@
     if (!allDone()) return;
     finished = true;
     setStage('准备就绪');
+<<<<<<< HEAD
     // 终态直接呈现：overlay 160 ms 后就开始淡出，别让这四个字还在淡入途中
     stageEl.classList.remove('swap');
+=======
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
     setDetail('纹理 ' + texDoneCount + '/' + texTotal + ' · 模型 完成');
     // 五段全部到 1（含末段灰条），再停留一瞬让「准备就绪」被看见
     ORDER.forEach(function (k) {
@@ -520,7 +661,10 @@
     textEl.textContent = '启动失败: ' + msg;
     textEl.style.color = '#ff8f8f';
     setStage('启动失败');
+<<<<<<< HEAD
     hideRows(0);
+=======
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
     setDetail(String(msg));
   }
 
@@ -538,6 +682,7 @@
     bytesSeen[i] = capped;
     g.loaded += delta;
 
+<<<<<<< HEAD
     var a = dlActive[i];
     if (a && capped > a.got) a.got = capped;
 
@@ -545,6 +690,28 @@
     show(f[1], groupFill(g), 220);
     markGroupDone(f[1]);
     refreshText();                               // 内部做聚合测速（150 ms 采样）
+=======
+    // 瞬时速度（EMA，120 ms 节流）
+    var t = now();
+    if (!lastSpeedT) lastSpeedT = t;
+    else if (delta > 0 && t - lastSpeedT >= 120) {
+      var inst = delta / (t - lastSpeedT) * 1000;
+      speedEMA = speedEMA ? speedEMA * 0.72 + inst * 0.28 : inst;
+      lastSpeedT = t;
+    }
+
+    g.done += dlW(delta);
+    // 文件名标签：三路并发时字节事件交错到达，按 400 ms 节流择一显示，
+    // 否则标签会每秒跳变十几次（用户反馈过的抖动）
+    if (delta > 0 && (!curFile || curFile.idx !== i) &&
+        (!curFile || curAction !== 'dl' || t - curFile.t > 400)) {
+      curFile = { group: f[1], idx: i, name: shortName(f[0]), bytes: f[2], t: t };
+      curAction = 'dl';
+    }
+    show(f[1], groupFill(g), 220);
+    markGroupDone(f[1]);
+    refreshText();
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
   }
 
   function markGroupDone(k) {
@@ -597,7 +764,12 @@
       // 大文件（eval 会长时间占住主线程）与最后一个文件（跑完立刻 scene.init，
       // 同样是一次长阻塞）之前：先写好预排，再让两帧给它提交
       if (!YIELDED[i] && (f[2] > 1500000 || i === MANIFEST.length - 1)) {
+<<<<<<< HEAD
         evActive = { group: f[1], name: shortName(f[0]), bytes: f[2] };
+=======
+        curFile = { group: f[1], idx: i, name: shortName(f[0]), bytes: f[2], t: now() };
+        curAction = 'ev';
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
         if (i === MANIFEST.length - 1) scenePreCrawl();
         execPreCrawl(f);
         refreshText();
@@ -609,7 +781,12 @@
       var g = GROUPS[f[1]];
       var t0 = now();
       if (code) {
+<<<<<<< HEAD
         evActive = { group: f[1], name: shortName(f[0]), bytes: f[2] };
+=======
+        curFile = { group: f[1], idx: i, name: shortName(f[0]), bytes: f[2], t: t0 };
+        curAction = 'ev';
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
         // 预排：这段 eval 会阻塞主线程（实测大文件 0.5~2 s），先让条按预测
         // 走一半份额，缓出曲线 → 阻塞期间条仍在动，返回时再按实测校正
         execPreCrawl(f);
@@ -617,7 +794,10 @@
         execCode(code);
         // 实测耗时计入 done：条子计量的是真实工作时间，不是估计
         g.done += Math.max(1, now() - t0);
+<<<<<<< HEAD
         evActive = null;
+=======
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
       }
       g.evaled++;
       show(f[1], groupFill(g), 200);
@@ -627,7 +807,11 @@
         dlDone = true;
         window.__DP = undefined;          // 释放分片缓冲
         tailMark = now();
+<<<<<<< HEAD
         evActive = null;
+=======
+        curFile = null;
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
         setStage('构建场景');
         setDetail('天体几何 · 材质 · 轨道线');
         // 即将进入 scene.init 的长任务：灰段先按预测爬到「建模占收尾段的比例」，
@@ -715,7 +899,12 @@
       }
       var f = MANIFEST[i];
       var g = GROUPS[f[1]];
+<<<<<<< HEAD
       dlBegin(i);                      // 串行注入：列表里始终只有当前这一项
+=======
+      curFile = { group: f[1], idx: i, name: shortName(f[0]), bytes: f[2], t: now() };
+      curAction = 'dl';
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
       // 注入 + 执行在同一个长任务里完成：按「下载 + 解析」整份预测预排
       var pre = Math.min(CEIL, (g.done + dlW(f[2]) + evW(f[2])) / g.prior);
       show(f[1], pre, Math.min(3000, Math.max(300, dlW(f[2]) + 1.5 * evW(f[2]))), 'cubic-bezier(.15,.6,.35,1)');
@@ -727,7 +916,10 @@
         g.loaded += f[2];
         g.done += dlW(f[2]) + Math.max(1, now() - t0);
         g.evaled++;
+<<<<<<< HEAD
         dlEnd(i);
+=======
+>>>>>>> 124913c4c06664551bc7887f49da8a65001f6f29
         show(f[1], groupFill(g), 200);
         markGroupDone(f[1]);
         refreshText();
