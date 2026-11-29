@@ -129,6 +129,9 @@ button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; b
 #app { position: relative; width: 100%; height: 100%; }
 #scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: default; touch-action: none; }
 #scene:active { cursor: default; }
+/* ?blit=1 呈现旁路（20261129g）：WebGL 画布拷进这张 2D 画布呈现，
+   WebGL 画布自身 opacity:0 退出合成——合成层 A/B 用，不影响布局。 */
+#gl-blit { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
 /* 触屏：手势在画布与时间条上就地消化，禁止浏览器接管（双击缩放 / 捏合缩放整页） */
 body { touch-action: manipulation; }
 
@@ -288,7 +291,7 @@ body { touch-action: manipulation; }
 
 /* F9 黑块取证结论（scene.js 的 runDiag 派发 cassini-diag 事件）：底部居中
    浮层，7s 自动淡出。只在用户主动按 F9 时出现，不参与常规 HUD 刷新。 */
-#diag-toast {
+#diag-toast, #streak-toast {
   position: fixed; left: 50%; bottom: 96px; transform: translate(-50%, 8px);
   max-width: min(74vw, 620px);
   padding: 9px 15px; border-radius: 10px;
@@ -301,11 +304,13 @@ body { touch-action: manipulation; }
   backdrop-filter: var(--blur-btn); -webkit-backdrop-filter: var(--blur-btn);
   box-shadow: var(--shadow-1);
 }
-#diag-toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* 连续帧监测浮层排在 F9 结论上方一层，两者可同时出现 */
+#streak-toast { bottom: 150px; }
+#diag-toast.show, #streak-toast.show { opacity: 1; transform: translate(-50%, 0); }
 /* 命中零块：红边，提示「确实有块且位置已知」 */
-#diag-toast.bad { border-color: rgba(255, 107, 107, 0.55); }
+#diag-toast.bad, #streak-toast.bad { border-color: rgba(255, 107, 107, 0.55); }
 @media (prefers-reduced-motion: reduce) {
-  #diag-toast { transition: opacity .25s linear; transform: translate(-50%, 0); }
+  #diag-toast, #streak-toast { transition: opacity .25s linear; transform: translate(-50%, 0); }
 }
 
 /* 行首标签 + 内联说明钮（如 HDR 行：文字与 ⓘ 贴排，右侧留给开关） */
@@ -444,6 +449,12 @@ body.hud-open #hud {
 #hud-vel { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
 #hud-render { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
 #hud-render b { color: var(--text); font-weight: 500; }
+/* GPU / ANGLE 后端 / 抗锯齿方式（20261129d）：黑块是设备相关的，截图必须自证
+   走的是哪块 GPU、哪个后端（D3D11/GL/VK）、MSAA 还是 FXAA。 */
+#hud-render .hud-sub {
+  display: block; font-size: 10px; line-height: 1.45;
+  letter-spacing: 0.2px; opacity: 0.62; margin-top: 1px;
+}
 /* WebGL 上下文丢失提示（scene.js 的 lost 监听给 body 挂 .gl-lost）：
    徽标末尾闪烁 ⚠ GL。**判据**：黑块/画面冻结与该标记同时出现 → 故障在上下文
    或宿主合成层，不在渲染链（渲染链 634 帧黑块扫描 0 命中，见 2026-11-14 日志）。 */

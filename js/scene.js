@@ -583,6 +583,49 @@
   const registry = new Map();
 
   let renderer, scene, camera, labelsEl;
+  let blitCv = null, blitCtx = null;  // ?blit=1 的 2D 呈现画布（20261129g 合成层 A/B）
+  let msaaOn = true;   // 画布是否带 MSAA（?noaa=1 可关，20261129b 诊断开关）
+  let noOverlay = false;  // 画布是否被排除在硬件 overlay 提升之外（20261129f，?ovl=1 可放行）
+  /* 20261129d：GPU 探针（**必须在建渲染器之前**读，因为它决定 antialias）。
+   * 用一次性的 1×1 上下文取 UNMASKED_RENDERER_WEBGL 后立刻 loseContext——内嵌
+   * 预览里开不了 chrome://gpu，而这个串是唯一能区分「D3D11 / OpenGL / Vulkan /
+   * 软件」的现场证据（用户实测：骁龙 8 Gen 5、麒麟 710A 正常，i5-13500H 核显
+   * 出黑块 ⇒ 只有立即模式桌面 GPU 受影响，瓦片式移动 GPU 的 MSAA 在 tile 内
+   * resolve、没有独立 resolve pass/纹理）。 */
+  let gpuStr = '', gpuLabel = '';
+  function probeGPUString() {
+    if (gpuStr) return gpuStr;
+    try {
+      const c = document.createElement('canvas');
+      c.width = c.height = 1;
+      const gl = c.getContext('webgl2') || c.getContext('webgl');
+      if (!gl) return (gpuStr = '');
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      gpuStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+      const lose = gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    } catch (e) { gpuStr = ''; }
+    return gpuStr;
+  }
+  /* "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+   * → "Intel Iris Xe Graphics/D3D11"（HUD 徽标用，截图即可自证后端） */
+  function shortenGPU(s) {
+    if (!s) return '';
+    const m = /ANGLE\s*\(([^,]+),\s*([^,]+),\s*([^)]+)\)/i.exec(s);
+    if (!m) return s.split(/[,(]/)[0].trim().slice(0, 32);
+    const be = /d3d11|direct3d11/i.test(m[3]) ? 'D3D11'
+      : /d3d9/i.test(m[3]) ? 'D3D9'
+      : /vulkan/i.test(m[3]) ? 'VK'
+      : /metal/i.test(m[3]) ? 'Metal'
+      : /opengl/i.test(m[3]) ? 'GL' : m[3].trim().split(/\s+/)[0].slice(0, 8);
+    const model = m[2]
+      .replace(/\((?:TM|R|C)\)/gi, '')
+      .replace(/\(0x[0-9a-f]+\)/gi, '')
+      .replace(/\s+Graphics\b/gi, '')
+      .replace(/\s+(?:Direct3D|D3D|OpenGL|Vulkan|Metal|ANGLE)\w*.*$/i, '')
+      .replace(/\s+/g, ' ').trim();
+    return ((model || m[1].trim()) + '/' + be).slice(0, 34);
+  }
   let sunLight, ambient;
   let shipSunLight = null;   // 飞船专属平行光（真实光照模式承担直射光 + 自阴影）
   let realisticOn = false;   // 真实光照模式（主循环内掩食计算仅在此模式生效）
@@ -822,15 +865,80 @@
 
   function init(canvas, labelsContainer, onLabelClick) {
     labelsEl = labelsContainer;
+    /* 20261129d 兼容呈现门控：桌面 Intel 默认关画布 MSAA，抗锯齿交给 FXAA。
+     * 依据（用户设备矩阵）：黑块只在 i5-13500H 核显出现，骁龙 8 Gen 5（Adreno）与
+     * 麒麟 710A（Mali）正常。瓦片式移动 GPU 的 MSAA 在 tile 内 resolve——没有独立
+     * resolve pass、也没有 4× 存储；立即模式桌面 GPU 每帧都要把 4×MSAA 画布
+     * resolve 成单采样纹理再交给合成器。本项目旧链的 rtScene 4×MSAA 曾在同一类
+     * 机器上 117/300 帧整块丢像素（拆掉 RT MSAA 才修好），而画布 MSAA 一直留着。
+     * 顺带省下 2544×1408×4B×4 ≈ 57 MB 常驻显存 + 每帧一次全屏 resolve。
+     * 覆盖：`?compat=1` 强制开、`?compat=0` 强制关；`?noaa=1` 等价于强制关 MSAA。 */
+    const urlNoAA = /[?&]noaa=1\b/.test(location.search);
+    const _cp = /[?&]compat=([01])\b/.exec(location.search);
+    probeGPUString();
+    gpuLabel = shortenGPU(gpuStr);
+    const _tileGPU = /adreno|mali|powervr|immortalis|tegra|apple/i.test(gpuStr);
+    const intelDesktop = /intel/i.test(gpuStr) && !_tileGPU;
+    const compatAA = _cp ? _cp[1] === '1' : intelDesktop;
+    msaaOn = !compatAA && !urlNoAA;
+    /* preserveDrawingBuffer 只在兼容模式开：
+     * ① 本质作用——Chrome 在 preserveDrawingBuffer:false 时 swap 后会对默认帧缓冲
+     *    做 invalidateFramebuffer（省掉不必要的 resolve/清屏）。若驱动对「失效瓦片」
+     *    的后续 resolve 处理有误，表现就是屏幕对齐的整块黑/未定义像素；打开后
+     *    Chrome 跳过这一步，等于把它从渲染链里摘掉。
+     * ② 附带收益——默认帧缓冲的 gl.readPixels 从「undefined 行为」变成有定义，
+     *    F9 取证（runDiag 读画布）从此可信（此前读回是否等于屏上内容没有保证）。
+     * 代价：swap 时一次全画布拷贝（2544×1408≈14 MB），仅 Intel 兼容路径承担。 */
     renderer = new THREE.WebGLRenderer({
-      canvas, antialias: true, logarithmicDepthBuffer: true,
+      canvas, antialias: msaaOn, logarithmicDepthBuffer: true,
+      preserveDrawingBuffer: compatAA,
     });
     // MSAA 抗锯齿：行星 limb / 环缘的 1px 轮廓锯齿在盘面暗带（环影、夜面）
-    // 衬托下呈明显「拼接」感——开 MSAA 平滑几何边。像素比上限 2 不变，
+    // 衬托下呈明显「拼接」感。msaaOn=false 时由 presentFXAA() 全屏 FXAA 顶替
+    //（HDR 链本就走 FXAA，画质口径一致）。像素比上限 2 不变
     // 桌面级 GPU 填充率开销可接受
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.setSize(window.innerWidth, window.innerHeight);
+
+    /* 20261129f 呈现层加固（黑块第三层）：把画布从硬件 overlay 提升中踢出去。
+     * 判据链（用户第四次实测）：
+     *   ① F9 报「画布与 rtLDR 均干净」——此时 preserveDrawingBuffer 已开，画布
+     *      读回是**有定义**的，所以这不是读取时机问题，绘制缓冲里确实没有零块；
+     *   ② 用户那张截图放大 3× 全幅看、并用直边检测（步长阈值 1.0 灰度级、
+     *      最小边 120px）扫全图：**没有任何矩形暗区**，星点与轨迹弧全部连续。
+     *   两点合起来 ⇒ 块既不在画布、也不在合成结果里，而是产生于「合成结果 →
+     *   显示器扫描」这一段：Chrome 把这个不透明、铺满窗口的画布 quad 提升成了
+     *   DirectComposition 子 visual（进而被 DWM 当作 MPO 平面扫描输出），该平面
+     *   在 Intel 核显上被错误呈现。这也解释了为什么本项目所有自测手段（画布
+     *   readPixels、CDP 截图、Playwright 截图）**永远看不到它**——它们读的都是
+     *   合成结果，不经过扫描输出。
+     * 处置：opacity < 1 使该 quad 必须与背景混合，不再满足 overlay 的「不透明」
+     *   前置条件，Chrome 只能把它画进自己的表面。0.999 在 8 bit 量化下逐值无损
+     *   （255×0.999→255、128×0.999→128），肉眼与逐像素比对都测不出差异。
+     * 开关：`?ovl=1` 放行 overlay（复现用）、`?ovl=0` 强制关闭。
+     * 注意与 `?compat` 解耦：compat 管的是 MSAA，ovl 管的是 overlay，两者可独立
+     * 翻转，才能把「MSAA resolve 丢块」和「overlay 拷贝丢块」分开验证。 */
+    const _ovl = /[?&]ovl=([01])\b/.exec(location.search);
+    noOverlay = _ovl ? _ovl[1] === '0' : intelDesktop;
+    if (noOverlay) canvas.style.opacity = '0.999';
+
+    /* 20261129g 呈现旁路（黑块第四层 A/B，`?blit=1`）：
+     * 每帧把 WebGL 画布 drawImage 进一张 2D 画布来呈现，WebGL 画布自身 opacity:0
+     * 退出合成。用来切分「块在 WebGL 画布的合成路径」还是「更下游（DWM/扫描输出）」：
+     *   旁路后块消失 → 前者（Chrome 把 canvas 纹理搬进合成层的拷贝坏了）；
+     *   旁路后块仍在 → 后者（驱动/面板，代码层无解，只能换呈现尺寸或驱动设置）。
+     * 依赖 preserveDrawingBuffer（compatAA）才能取到已绘内容。 */
+    if (/[?&]blit=1\b/.test(location.search)) {
+      blitCv = document.createElement('canvas');
+      blitCv.id = 'gl-blit';
+      blitCv.width = canvas.width;
+      blitCv.height = canvas.height;
+      canvas.parentNode.insertBefore(blitCv, canvas.nextSibling);
+      canvas.style.opacity = '0';
+      blitCtx = blitCv.getContext('2d', { alpha: false });
+      console.log('[blit] 呈现旁路已启用（WebGL 画布退出合成）');
+    }
 
     /* —— WebGL 上下文丢失 / 恢复 ——
      * 内嵌浏览器在显存吃紧时会回收 GPU 上下文（HDR(RT) 管线常驻资源显著更高，
@@ -907,6 +1015,11 @@
       renderer.setSize(window.innerWidth, window.innerHeight);
       resizePost();
     });
+
+    /* ?streak=N：进页 1.5 s 后自动开连续帧监测（默认 360 帧）——用户只需移动视角
+     * 找黑块，命中帧会自动下载，不必再手按 F9 抽帧。 */
+    const _stk = /[?&]streak=(\d*)/.exec(location.search);
+    if (_stk) setTimeout(() => { diagStreak(parseInt(_stk[1], 10) || 360); }, 1500);
   }
 
   /* realistic lighting mode (shadowed areas fully dark)
@@ -983,6 +1096,7 @@
   const LIVE_ENV_SIZE = 128, LIVE_ENV_EVERY = 3;
   let liveCubeRT = null, liveCubeCam = null, liveEnvFrame = -1e9;
   let liveEnvOn = false;       // 实时环境反射开关（setRealisticLighting 切换）
+  let liveEnvBakes = 0;        // 累计实际烘焙次数（调试探针：验证屏幕尺寸门控）
 
   function ensureLiveEnv() {
     if (liveCubeRT) return;
@@ -1006,7 +1120,17 @@
   function bakeLiveEnv() {
     if (!liveEnvOn || !liveCubeRT || !cassiniModel.visible) return;
     if (frameCount - liveEnvFrame < LIVE_ENV_EVERY) return;
+    /* 20261129（黑块 P3）：飞船远到只占几个像素时，128px cube 反射落不到画布上
+     * 1 个像素，却仍要每 3 帧付「六面场景渲染 + PMREM 全链重卷积」（r147 的
+     * CubeCamera.update 末尾置 needsPMREMUpdate，WebGLCubeUVMaps 随即重跑
+     * 六个面的卷积 + mip 模糊）。按模型屏幕高度门控，远景段整段省掉。
+     * 恢复尺寸后最迟下一帧重新烘焙，最多一帧陈旧。 */
+    const dCam = cassiniModel.position.length();
+    const halfTan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const mpx = MODEL_SPAN / (2 * halfTan * Math.max(dCam, 1e-9)) * window.innerHeight;
+    if (mpx < 8) return;
     liveEnvFrame = frameCount;
+    liveEnvBakes++;
     // 浮动原点：场景逐帧以相机为原点重建，飞船的场景系位置即 cassiniModel.position
     liveCubeCam.position.copy(cassiniModel.position);
     liveCubeCam.update(renderer, scene);
@@ -1684,10 +1808,30 @@
      * 即成正式修法）；若毫无变化 → readback 无关，问题在呈现/合成层。
      * 调大不影响观感（曝光本就走 τ=0.5s 指数平滑），只是适应变慢。 */
     meterStride: 2,
+    /* forceD24 —— 强制给 RT 挂 D24 DepthTexture（20261129 起默认按 GPU 家族门控：
+     * 只有 Adreno/Mali 等严格执行 D16 的移动 GPU 才挂，桌面用普通 renderbuffer）。
+     * 改这项后需触发一次后处理链重建才生效：
+     *     CassiniScene.setHdrSafeMode(CassiniScene.hdrSafeMode)
+     * 桌面出现特写 z-fight 时用它做 A/B。 */
+    forceD24: false,
     nightFill: 1.0,                     // 夜面星光底补偿——用户裁决「暗面云层不要提亮」，恒 1 关闭
     bloomT: 0.8, bloomT2: 0.92, bloomG: 0.55 };  // 过亮提取阈值（RT 线性域/回退 canvas sRGB 域）与增益。
                                         // bloomT2 0.85→0.92：旧值作用在 canvas 域（≈线性 0.69），
                                         // 土星昼面盘面 240+ 整面被提取进 bloom——「白蛋」+「光晕一块」根因
+  /* 20261129c：诊断开关一律走 URL（内嵌预览里开控制台不方便）。全部默认关闭、
+   * 互不干扰，可叠加：
+   *   ?safe=1   HDR 安全模式（不建全分辨率 16F rtScene，走材质注入回退链）
+   *   ?d24=1    强制给 RT 挂 D24 DepthTexture（P1 设备门控的反面）
+   *   ?hds=0.5  rtScene 分辨率缩放 0.25~1（体积/显存/tile 压力诊断）
+   *   ?noaa=1   关画布 MSAA（在 init 读）
+   * 三个与「黑块在哪一层」正交：safe 跳 rtScene、hds 缩 rtScene、d24 换深度格式。 */
+  const _URLQ = (() => { try { return new URLSearchParams(location.search); } catch (e) { return null; } })();
+  const _URLFlag = (k) => !!(_URLQ && _URLQ.get(k) === '1');
+  const HDS = (() => {   // rtScene 分辨率缩放（默认 1）
+    const v = _URLQ ? parseFloat(_URLQ.get('hds')) : NaN;
+    return (v >= 0.25 && v <= 1) ? v : 1;
+  })();
+  const _sceneW = (w) => Math.max(1, Math.round(w * HDS));
   const LUM_FLOOR = hdrCfg.lumFloor;   // 测光 shader 模板引用（声明序须在此之前）
   /* 帧间状态：hdrEnabled=用户开关；hdrPathOn=上一帧 HDR RT 管线是否激活
    * （renderPost 写，本帧 updateRender 读——1 帧延迟，测光标准做法）；
@@ -1696,7 +1840,7 @@
   /* HDR 安全模式（setHdrSafeMode）：不建全分辨率 16F rtScene，HDR 改走
    * 「材质注入直绘 + 画布副本提取泛光」回退链（与 WebKit 同一条已验证路径）。
    * 用于规避个别驱动上 16F + D24 深度纹理 RT 整块归零 → 屏幕矩形黑洞。 */
-  let hdrSafeMode = false;
+  let hdrSafeMode = _URLFlag('safe');   // ?safe=1 直接进安全模式（诊断用）
   const _lumBuf = new Float32Array(4);          // （保留：兼容旧探针）
   const _lumBuf64 = new Float32Array(64 * 64 * 4);   // 测光 64² readback（16KB，隔帧）
   let glLostCount = 0;   // WebGL 上下文丢失次数（HUD ⚠ / 调试探针；见 init 的 lost 监听）
@@ -4693,6 +4837,24 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
     }
     // 一律不开 MSAA：模糊源无需抗锯齿，且 RT MSAA resolve 在 WebKit 下有零块缺陷
     const isGL2 = renderer.capabilities.isWebGL2;
+    /* 20261129（黑块 P1）：D24 DepthTexture 按 GPU 家族门控。
+     * 20261010m 的原始动机只有「严格执行 D16 的移动 GPU」（骁龙 Adreno 实测放射状
+     * 黑楔；Mali 按 D16 量化同样需要）。桌面 ANGLE→D3D11 会把 DEPTH_COMPONENT16
+     * 请求悄悄升到 ≥D24、SwiftShader/Apple 各走自己的路径不量化——对它们挂
+     * DepthTexture 换不到画质，只把 rtScene 变成「全分辨率 16F + 绑定深度纹理」
+     * 这一最脆弱的分配形态（个别驱动整块返回零值 → 屏幕黑洞）。
+     * 门控后：移动 GPU 保留 D24 修复；桌面回到普通 renderbuffer 深度（仍是
+     * r147 默认的 D16 请求 + 驱动自动升级，比显式 depthTexture 稳）。
+     * 逃生阀：hdrCfg.forceD24 = true 或 window.__forceD24 = true 后
+     * CassiniScene.setHdrSafeMode(当前值) 触发一次链重建即可强制挂。 */
+    let needD24 = false;
+    try {
+      const glc = renderer.getContext();
+      const dbg = glc.getExtension('WEBGL_debug_renderer_info');
+      const gpu = dbg ? String(glc.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+      needD24 = /adreno|mali|powervr|immortalis|tegra/i.test(gpu);
+    } catch (e) { needD24 = false; }
+    if (window.__forceD24 || hdrCfg.forceD24 || _URLFlag('d24')) needD24 = true;
     const mkRT = (w, h, depth) => {
       const rt = new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), {
         minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
@@ -4708,7 +4870,7 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
        * DepthTexture（r147 映射 GL_DEPTH_COMPONENT24）只为存储格式、不参与采样；
        * resize 由 r147 setupDepthTexture 比对 dims 自动重建。仅 WebGL2 挂
        * （WebGL1 需额外扩展，且本应用 WebKit/回退分支不走 RT 场景链）。 */
-      if (depth && isGL2) rt.depthTexture = new THREE.DepthTexture(Math.max(1, w), Math.max(1, h));
+      if (depth && isGL2 && needD24) rt.depthTexture = new THREE.DepthTexture(Math.max(1, w), Math.max(1, h));
       return rt;
     };
     const w = size.x, h = size.y;
@@ -4734,7 +4896,7 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
         minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
         format: THREE.RGBAFormat, type: THREE.FloatType, depthBuffer: false, stencilBuffer: false,
       });
-      P.rtScene = mkRT(w, h, true);
+      P.rtScene = mkRT(_sceneW(w), _sceneW(h), true);
       P.rtLDR = new THREE.WebGLRenderTarget(w, h, {
         minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
         format: THREE.RGBAFormat, type: THREE.UnsignedByteType, depthBuffer: false, stencilBuffer: false,
@@ -4747,7 +4909,13 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
     // 纹理（1920×1056 ≈ 8 MB）——内嵌浏览器显存吃紧时这类常驻占用会放大合成层
     // 异常，故 HDR 接管时释放、回退需要时再建。
     P.fbTex = null;
-    P.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+    /* 20261129（黑块 P0）：全屏四边形改为 8×8 细分（128 个小三角形）。
+     * 单张覆盖 200 万像素的「两个超大三角形」是所有后处理 pass 唯一的几何，
+     * 部分驱动/合成器在 tile 边界上对超大三角形做光栅化裁剪时会整块丢弃 →
+     * 屏幕对齐的纯黑矩形（320×320 设备 px = 256×256 CSS，Chromium raster
+     * tile 尺寸）。细分后每个三角形只横跨 1/8 屏，走常规 tile 路径；
+     * 顶点着色器仍是 clip 坐标直传（见 POST_VS），像素输出逐位不变。 */
+    P.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2, 8, 8));
     P.quad.frustumCulled = false;
     P.quadScene.add(P.quad);
     const mkMat = (fs, uniforms) => new THREE.ShaderMaterial({
@@ -4797,6 +4965,66 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
     return P.fbTex;
   }
 
+  /* 20261129d 兼容呈现：画布不带 MSAA 时（compat / ?noaa=1）用一趟 FXAA 顶替。
+   * 做法与回退链同源——先把**已绘好的默认帧缓冲**抓成纹理，再全屏重绘：
+   *  · 不复用 RT：r147 对任何非 XR 渲染目标强制线性输出（outputEncoding 取
+   *    LinearEncoding），把场景直接渲进 RGBA8 RT 会丢掉 sRGB 的暗部精度
+   *    （深空渐变出现色阶）；抓纹理拿到的是**最终 sRGB 值**，逐像素等价。
+   *  · 纹理尺寸必须恒等于 drawingBuffer（copyTexSubImage2D 按纹理尺寸拷贝），
+   *    否则溢出；尺寸变化时重建。
+   *  · FramebufferTexture 的第三参 format 无默认值，必须显式 RGBAFormat
+   *    （同 ensureCopyTex 的 WebKit 教训）。 */
+  let _fxaaP = null;
+  function ensureFxaaPresent(w, h) {
+    if (!_fxaaP) {
+      const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2, 8, 8));
+      quad.frustumCulled = false;
+      const scn = new THREE.Scene();
+      scn.add(quad);
+      _fxaaP = {
+        tex: null, quad, scene: scn,
+        cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1),
+        mat: new THREE.ShaderMaterial({
+          vertexShader: POST_VS, fragmentShader: POST_FXAA_FS,
+          uniforms: { tex: { value: null }, uTexel: { value: new THREE.Vector2() } },
+          depthTest: false, depthWrite: false,
+        }),
+      };
+    }
+    const t = _fxaaP.tex;
+    if (!t || t.image.width !== w || t.image.height !== h) {
+      if (t) t.dispose();
+      const nt = new THREE.FramebufferTexture(w, h, THREE.RGBAFormat);
+      nt.minFilter = THREE.LinearFilter;
+      nt.magFilter = THREE.LinearFilter;
+      _fxaaP.tex = nt;
+      _fxaaP.mat.uniforms.tex.value = nt;
+    }
+    _fxaaP.mat.uniforms.uTexel.value.set(1 / w, 1 / h);
+    return _fxaaP;
+  }
+  function presentFXAA() {
+    if (msaaOn) return;                       // 有硬件 MSAA 时不重复处理
+    const size = renderer.getDrawingBufferSize(_postSize);
+    const F = ensureFxaaPresent(size.x, size.y);
+    renderer.setRenderTarget(null);
+    renderer.copyFramebufferToTexture(_copyPos, F.tex);
+    F.quad.material = F.mat;
+    renderer.render(F.scene, F.cam);          // 全屏覆盖，autoClear 清屏无副作用
+  }
+
+  /* ?blit=1：把画布内容拷进 2D 画布呈现（20261129g）。
+   * 只做一次 GPU 侧 blit，不改渲染链；drawImage 在 preserveDrawingBuffer 下有定义。
+   * 尺寸跟画布 backing 同步（窗口 resize 时自动跟上）。 */
+  function presentBlit() {
+    if (!blitCtx) return;
+    const c = renderer.domElement;
+    if (blitCv.width !== c.width || blitCv.height !== c.height) {
+      blitCv.width = c.width; blitCv.height = c.height;
+    }
+    try { blitCtx.drawImage(c, 0, 0); } catch (e) { /* 取不到时保留上一帧 */ }
+  }
+
   function resizePost() {
     if (!post) return;
     const size = renderer.getDrawingBufferSize(_postSize);
@@ -4805,7 +5033,7 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
     post.rtHalfB.setSize(w >> 1, h >> 1);
     post.rtQuaA.setSize(w >> 2, h >> 2); post.rtQuaB.setSize(w >> 2, h >> 2);
     post.rtEigA.setSize(w >> 3, h >> 3); post.rtEigB.setSize(w >> 3, h >> 3);
-    if (post.rtScene) { post.rtScene.setSize(w, h); post.rtLDR.setSize(w, h); }
+    if (post.rtScene) { post.rtScene.setSize(_sceneW(w), _sceneW(h)); post.rtLDR.setSize(w, h); }
     // 画布副本纹理尺寸必须与 drawingBuffer 严格一致（glCopyTexSubImage2D 源窗口），
     // 不支持 setSize → 丢弃，按需在下一趟回退路径按新尺寸重建（ensureCopyTex）
     if (post.fbTex) { post.fbTex.dispose(); post.fbTex = null; }
@@ -4924,25 +5152,44 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
   let _diagReq = null;
   let _pointReq = null;   // 单点取证请求（Shift + 点击画面，见 runPointDiag）
 
-  function _zeroRects(buf, w, h, cs) {
+  /* IEEE754 半精度 → float（readRenderTargetPixels 读 16F 得到原生半精度字） */
+  function _h2f(h) {
+    const s = (h & 0x8000) >> 15, e = (h & 0x7C00) >> 10, f = h & 0x03FF;
+    if (e === 0) return (s ? -1 : 1) * Math.pow(2, -14) * (f / 1024);
+    if (e === 0x1F) return f ? NaN : (s ? -Infinity : Infinity);
+    return (s ? -1 : 1) * Math.pow(2, e - 15) * (1 + f / 1024);
+  }
+
+  /* step：cell 内采样步长（默认 1 = 逐像素）。连续帧监测（diagStreak）用 2，
+   * 扫描量降到 1/4；零块判定本身只需要「整块接近 0」，采样不影响灵敏度。 */
+  function _zeroRects(buf, w, h, cs, step) {
     cs = cs || 8;
+    step = step || 1;
     const cw = (w / cs) | 0, ch = (h / cs) | 0;
     if (!cw || !ch) return [];
     const cl = new Float32Array(cw * ch);
+    const nSub = Math.ceil(cs / step) * Math.ceil(cs / step);
     for (let cy = 0; cy < ch; cy++) {
       const y0 = cy * cs;
       for (let cx = 0; cx < cw; cx++) {
         const x0 = cx * cs;
         let s = 0;
-        for (let y = 0; y < cs; y++) {
+        for (let y = 0; y < cs; y += step) {
           let i = ((y0 + y) * w + x0) * 4;
-          for (let k = 0; k < cs; k++, i += 4) s += buf[i] * 0.299 + buf[i + 1] * 0.587 + buf[i + 2] * 0.114;
+          for (let k = 0; k < cs; k += step, i += 4 * step) s += buf[i] * 0.299 + buf[i + 1] * 0.587 + buf[i + 2] * 0.114;
         }
-        cl[cy * cw + cx] = s / (cs * cs);
+        cl[cy * cw + cx] = s / nSub;
       }
     }
     const zero = new Uint8Array(cw * ch), seen = new Uint8Array(cw * ch);
-    for (let i = 0; i < cl.length; i++) if (cl[i] < 1) zero[i] = 1;
+    /* 20261129b 修复（阈值假阳性）：原判据是 `cl[i] < 1`（8-bit luma），但深空
+     * 视角下整幅平均亮度只有 0.2~0.4（HDR 合成后天空接近纯零），于是 97% 的
+     * cell 都被判零、整幅连成一个「2544×1408 全屏零块」——用户按 F9 每次在深空
+     * 都得到「块在帧缓冲内」，反而把真正的定层信息淹掉（实测：独立 readPixels
+     * 统计 mean 0.283 / 非零像素 12.3%，画布完全正常）。
+     * 零块的定义是**整块被写 0**：8×8 均值应当严格接近 0；正常深空有星点与
+     * 天空微光把均值抬到 0.2 以上。故阈值取 0.05。 */
+    for (let i = 0; i < cl.length; i++) if (cl[i] < 0.05) zero[i] = 1;
     const out = [], stack = new Int32Array(cw * ch);
     for (let i0 = 0; i0 < zero.length; i0++) {
       if (!zero[i0] || seen[i0]) continue;
@@ -4961,7 +5208,23 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
       const bw = (x1 - x0 + 1) * cs, bh = (y1 - y0 + 1) * cs;
       const fill = n / ((x1 - x0 + 1) * (y1 - y0 + 1));
       if (bw >= 48 && bh >= 48 && fill >= 0.85) {
-        out.push({ x: x0 * cs, y: y0 * cs, w: bw, h: bh, fill: +fill.toFixed(2) });
+        /* 20261129c：边界框内的**逐像素**统计。8×8 均值 < 0.05 只说明「这块很暗」，
+         * 真伪的分水岭是「是否被整块写 0」——真零块 nz≈0，深空无星区 nz 仍可能是
+         * 几千（星点被 JPEG/量化压到 1~2 也会被 8×8 均值吞掉）。有了 nz/nan/max，
+         * 浮层一句话就能分辨「真块」与「无星区」。 */
+        let pnz = 0, pmx = 0;
+        const px0 = x0 * cs, px1 = (x1 + 1) * cs, py0 = y0 * cs, py1 = (y1 + 1) * cs;
+        for (let yy = py0; yy < py1 && yy < h; yy += step) {
+          let i = (yy * w + px0) * 4;
+          for (let xx = px0; xx < px1 && xx < w; xx += step, i += 4 * step) {
+            const v = buf[i] + buf[i + 1] + buf[i + 2];
+            if (v > 0) { pnz++; if (v > pmx) pmx = v; }
+          }
+        }
+        out.push({
+          x: px0, y: py0, w: bw, h: bh, fill: +fill.toFixed(2),
+          nz: pnz, max: pmx, nzPct: +(100 * pnz / Math.max(1, bw * bh)).toFixed(3),
+        });
       }
     }
     out.sort((a, b) => b.w * b.h - a.w * a.h);
@@ -5010,6 +5273,42 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
         res.rtLDR = _zeroRects(b2, w, h, 8);
       }
     } catch (e) { res.errLDR = String(e).slice(0, 80); }
+    /* 20261129c：块命中时，把 **rtScene 同区域** 读回来。这是唯一能一次定层的判据：
+     *   rtScene 该区域 nz≈0 / max≈0  → 块产生于 rtScene 内部（光栅化丢 tile 或
+     *                                  深度缓冲垃圾值把整块片元剔除），合成 pass 只是
+     *                                  忠实地把 0 搬上来；
+     *   rtScene 该区域有内容(max>0)   → rtScene 好、块产生于合成 pass 写 rtLDR 时。
+     * rtScene 是 HalfFloatType，readRenderTargetPixels 必须给 Uint16Array（给
+     * Float32Array 会被 three 转成 FLOAT 读取 → 类型不匹配、静默全零/报错）。 */
+    try {
+      const hit = res.canvas[0] || res.rtLDR[0];
+      if (post && post.rtScene && hit) {
+        const pad = 12;
+        // ?hds<1 时 rtScene 比画布小，画布坐标须按比例换算到 rtScene 坐标系
+        const sw = post.rtScene.width / w, sh = post.rtScene.height / h;
+        const bx0 = Math.max(0, Math.floor((hit.x - pad) * sw));
+        const by0 = Math.max(0, Math.floor((hit.y - pad) * sh));
+        const bx1 = Math.min(post.rtScene.width, Math.ceil((hit.x + hit.w + pad) * sw));
+        const by1 = Math.min(post.rtScene.height, Math.ceil((hit.y + hit.h + pad) * sh));
+        const rw = bx1 - bx0, rh = by1 - by0;
+        if (rw > 0 && rh > 0) {
+          const hb = new Uint16Array(rw * rh * 4);
+          R.readRenderTargetPixels(post.rtScene, bx0, by0, rw, rh, hb);
+          let nz = 0, nan = 0, mx = 0, sum = 0;
+          for (let i = 0; i < hb.length; i += 4) {
+            const a = _h2f(hb[i]), b = _h2f(hb[i + 1]), c = _h2f(hb[i + 2]);
+            if (a !== a || b !== b || c !== c) { nan++; continue; }
+            const v = a + b + c;
+            if (v > 0) { nz++; if (v > mx) mx = v; }
+            sum += v;
+          }
+          res.rtSceneBox = {
+            x: bx0, y: by0, w: rw, h: rh, nz, nan,
+            max: +mx.toFixed(4), mean: +(sum / (rw * rh) / 3).toExponential(2),
+          };
+        }
+      }
+    } catch (e) { res.errScene = String(e).slice(0, 80); }
     try {
       if (post && post.rtLum64) {
         let z = 0;
@@ -5019,38 +5318,86 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
     } catch (e) { /* 忽略 */ }
     window.__lastDiag = res;
     const brief = {
-      canvas: res.canvas, rtLDR: res.rtLDR, meterZeros: res.meterZeros,
+      canvas: res.canvas, rtLDR: res.rtLDR, rtSceneBox: res.rtSceneBox || null,
+      meterZeros: res.meterZeros,
       lum: res.lum, hdrPath: res.hdrPath, safeMode: res.safeMode, w, h,
     };
     console.log('[diag] 黑块取证', JSON.stringify(brief));
     // 结论同时送到屏幕（main.js 的 cassini-diag 监听器）——内嵌预览里不方便开
     // 控制台，用户按 F9 要能直接看到「块在画布内 / 在合成层」的判读
+    // 20261129b：整幅被判零 ≠ 矩形零块（深空/整屏黑）。单列一档，避免假阳性
+    // 把「块在合成层」这条真结论盖掉。
+    const coversAll = (r) => !!r && r.w >= w * 0.95 && r.h >= h * 0.95;
     const blk = res.canvas[0] || res.rtLDR[0] || null;
     let text, bad = false, mode = 'afterWebGL';
-    if (blk) {
-      bad = true; mode = 'inBuffer';
-      const where = res.canvas.length ? '画布' : '合成输出';
-      text = '检出零块：' + where + ' x' + Math.round(blk.x) + ' y' + Math.round(blk.y) +
-             ' ' + Math.round(blk.w) + '×' + Math.round(blk.h) +
-             ' → 块在我们的帧缓冲内' + (res.hdrPath ? '，请开启「HDR 安全模式」后重试' : '');
+    res.allBlack = coversAll(blk);
+    if (blk && res.allBlack) {
+      res.allBlack = true; mode = 'allBlack';
+      // 整幅接近纯黑：可能是深空视角（正常）、也可能是整屏黑屏（真故障）
+      const lumTxt = res.lum >= 0 ? res.lum.toFixed(4) : 'n/a';
+      text = '画布整体接近纯黑（不是矩形零块，测得亮度 ' + lumTxt + '）→ 请在有星点/轨迹的' +
+             '画面下重测；若整屏黑却是故障，请开「HDR 安全模式」对比';
+      console.log('[diag] ' + text);
+    } else if (blk) {
+      /* 20261129c：三层判读，优先级从「能定层」到「只能猜」。
+       *   rtSceneBox 存在且 nz===0 → 块铁定产生于 rtScene 内部（A 层落实）；
+       *   rtSceneBox 存在且 nz>0   → rtScene 干净，块产生在合成 pass 写 rtLDR 时；
+       *   无 rtSceneBox（回退/安全模式）→ 退回「画布 vs rtLDR」两处比对；
+       *   且先过滤「偏暗但不是零块」：边界框内非零像素 > 0.5% 说明这块根本没被
+       *   整块写 0（深空稀疏星区），不应报警，否则真结论又会被淹掉。 */
+      const f = (r) => r ? Math.round(r.w) + '×' + Math.round(r.h) + '@' + Math.round(r.x) + ',' + Math.round(r.y) +
+        '（非零' + r.nz + 'px' + (r.max ? ' max' + r.max : '') + '）' : '无';
+      const both = res.canvas.length && res.rtLDR.length;
+      const sb = res.rtSceneBox;
+      const dens = blk.nzPct;
+      if (!sb && dens > 0.5) {
+        mode = 'dust';   // 偏暗但不是「被写 0」，不是故障
+        text = '检测到偏暗矩形 ' + f(blk) + '，非零占比 ' + dens +
+               '%（不是整块写 0）→ 深空稀疏星区，非零块';
+        console.log('[diag] ' + text);
+      } else if (sb && sb.nz === 0) {
+        bad = true; mode = 'rtScene';
+        text = '真零块 画布:' + f(res.canvas[0]) + ' 合成:' + f(res.rtLDR[0]) +
+               ' | rtScene 同区域整块全零（' + sb.w + '×' + sb.h + ' max=0' +
+               (sb.nan ? ' NaN' + sb.nan : '') + '）→ 块产生**在 rtScene 内部**' +
+               '（光栅化丢 tile，或深度缓冲把整块片元剔除），合成 pass 只是忠实搬运';
+        console.log('[diag] ' + text);
+      } else if (sb) {
+        bad = true; mode = 'compPass';
+        text = '真零块 画布:' + f(res.canvas[0]) + ' 合成:' + f(res.rtLDR[0]) +
+               ' | rtScene 同区域**有内容**（非零' + sb.nz + 'px max' + sb.max + '）' +
+               '→ rtScene 正常，块产生**在合成 pass 写 rtLDR 时**（quad 光栅化/写回丢 tile）';
+        console.log('[diag] ' + text);
+      } else {
+        bad = true; mode = 'inBuffer';
+        text = '检出零块 画布:' + f(res.canvas[0]) + ' 合成:' + f(res.rtLDR[0]) + ' → ' +
+               (both ? '两处都有＝块在 rtScene 或合成 pass 内'
+                     : (res.canvas.length ? '只在画布＝present / MSAA resolve 层'
+                                          : '只在合成输出＝rtLDR 链内')) +
+               (res.hdrPath ? '（无 rtScene 可比对，请开启「HDR 安全模式」后重试）' : '');
+        console.log('[diag] ' + text);
+      }
       try {
         const a = document.createElement('a');
         a.href = res.png; a.download = 'cassini_diag_' + Date.now() + '.png';
         a.click();
         text += '（已下载快照）';
       } catch (e) { /* 下载被拦时仅日志 */ }
-      console.log('[diag] 检出零块矩形，已下载画布快照 cassini_diag_*.png');
-    } else if (res.meterZeros > 50) {
-      bad = true; mode = 'rtScene';
-      text = '画布干净，但离屏 16F 缓冲（rtScene）零 tap 偏多 → 块在离屏缓冲内，请开启「HDR 安全模式」';
-      console.log('[diag] ' + text);
     } else {
+      /* 20261129b：删掉原「meterZeros > 50 → 块在 rtScene 内」分支——测光 shader
+       * 输出 max(lum, LUM_FLOOR=0.0022)，_lumBuf64 永远没有严格 0，该判据恒假
+       * （死代码，自测光链改成单级 64² 起就从未触发过）。真要抓 rtScene 内部零块，
+       * 必须给测光 shader 单开一个未加地板的通道并重新标定，不在本轮范围。 */
       text = res.hdrPath
-        ? '画布与 rtLDR 均干净 → 黑块加在 WebGL 之后（浏览器合成层）；可试「HDR 安全模式」对比'
-        : '画布与 rtLDR 均干净 → 黑块加在 WebGL 之后（浏览器合成层）；本帧也可能未出现';
+        ? '画布与 rtLDR 均干净 → 块不在我们的渲染链内；若肉眼仍见黑块，即为浏览器合成/扫描输出层（硬件 overlay）'
+        : '画布与 rtLDR 均干净 → 块不在我们的渲染链内；若肉眼仍见黑块，即为浏览器合成/扫描输出层（硬件 overlay）';
       console.log('[diag] ' + text);
     }
     res.verdict = mode;
+    /* 20261129d：结论后缀带上「哪块 GPU / 哪个后端 / MSAA 还是 FXAA」——
+     * 黑块是设备相关的，一张浮层截图就应自带全部现场信息，不必再反问用户。 */
+    text += ' 〔' + (gpuLabel || 'GPU?') + ' · ' + (msaaOn ? 'MSAA' : 'FXAA') +
+            (noOverlay ? ' · noOVL' : '') + '〕';
     try {
       window.dispatchEvent(new CustomEvent('cassini-diag', { detail: { text, bad, mode } }));
     } catch (e) { /* 事件不可用时仅日志 */ }
@@ -5065,6 +5412,99 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
       }, 2000);
       _diagReq = { resolve: (r) => { clearTimeout(timer); resolve(r); } };
     });
+  }
+
+  /* —— 连续帧零块监测（`?streak=1`，或控制台 CassiniScene.diagStreak(N)）——
+   * 动机（20261129g）：用户实测症状是「移动视角时黑块闪烁，停下有几率停留」——
+   * 这是**间歇帧**故障，而 F9 只采样「按键那一帧」，静态取证注定抽不到它（六次
+   * 截图 + 多轮 F9 全部干净就是这么来的）。所以改成**逐帧**扫描 N 帧，一旦命中
+   * 立刻把该帧存 PNG 并记下相机位形——把「第一次真正抓到块」变成可复现的证据。
+   * 判据与 F9 同源（_zeroRects），另加两道过滤，避免深空稀疏星区误报：
+   *   ① 边界框内逐像素非零占比 < 0.05%（真块是被整块写 0，nzPct 恒 0）；
+   *   ② 面积 ≥ minArea（默认 64×64）。
+   * 代价：每帧一次全画布 readPixels（~8 MB）+ JS 扫描，实测帧率会掉到 15~25，
+   * 这是取证模式，不是常规运行路径。`every` 可跳帧（默认 1 = 逐帧）。 */
+  let _streak = null;
+  function _streakEmit(text, bad, done) {
+    try {
+      window.dispatchEvent(new CustomEvent('cassini-streak', { detail: { text, bad: !!bad, done: !!done } }));
+    } catch (e) { /* 事件不可用时仅日志 */ }
+  }
+  function _camSnap() {
+    try {
+      const p = camera.position;
+      return [Math.round(p.x), Math.round(p.y), Math.round(p.z), +camera.fov.toFixed(1)];
+    } catch (e) { return null; }
+  }
+  function diagStreak(frames, opt) {
+    opt = opt || {};
+    const total = Math.max(1, (frames | 0) || 360);
+    return new Promise((resolve) => {
+      _streak = {
+        total, i: 0, checked: 0, hits: 0, first: null, firstBox: null,
+        framesHits: [], every: Math.max(1, opt.every | 0 || 1),
+        minArea: opt.minArea || 64 * 64, step: opt.step || 2,
+        t0: performance.now(), resolve,
+      };
+      _streakEmit('连续帧监测启动：' + total + ' 帧 · 请移动视角找出黑块', false, false);
+      console.log('[streak] start', total, 'frames');
+    });
+  }
+  function _streakTick() {
+    const S = _streak;
+    if (!S) return;
+    S.i++;
+    if (S.i % S.every) return;
+    const R = renderer, gl = R.getContext();
+    const w = R.domElement.width, h = R.domElement.height;
+    let hit = null;
+    try {
+      const b = new Uint8Array(w * h * 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b);
+      S.checked++;
+      const rs = _zeroRects(b, w, h, 8, S.step);
+      for (let i = 0; i < rs.length; i++) {
+        const r = rs[i];
+        if (r.nzPct < 0.05 && r.w * r.h >= S.minArea) { hit = r; break; }
+      }
+      if (hit) {
+        S.hits++;
+        S.framesHits.push({ frame: S.i, box: hit, cam: _camSnap() });
+        if (!S.first) {
+          S.firstBox = hit;
+          S.first = _bufToPng(b, w, h);
+          try {
+            const a = document.createElement('a');
+            a.href = S.first;
+            a.download = 'cassini_streak_hit_' + S.i + '_' + Math.round(hit.x) + 'x' + Math.round(hit.y) + '.png';
+            a.click();
+          } catch (e) { /* 下载被拦时仅日志 */ }
+        }
+      }
+    } catch (e) { S.err = String(e).slice(0, 80); }
+    if (S.i % 10 === 0 && S.i < S.total) {
+      _streakEmit('连续帧监测 ' + S.i + '/' + S.total + ' · 命中 ' + S.hits + ' 帧' +
+        (hit ? '（本帧 ' + Math.round(hit.w) + '×' + Math.round(hit.h) + '@' +
+          Math.round(hit.x) + ',' + Math.round(hit.y) + '）' : ''), S.hits > 0, false);
+    }
+    if (S.i >= S.total) {
+      const secs = ((performance.now() - S.t0) / 1000).toFixed(1);
+      const fb = S.firstBox;
+      const text = S.hits > 0
+        ? '连续 ' + S.checked + ' 帧命中 ' + S.hits + ' 帧（' + secs + 's）· 首帧 ' +
+          Math.round(fb.w) + '×' + Math.round(fb.h) + '@' + Math.round(fb.x) + ',' + Math.round(fb.y) +
+          ' · 块在画布内，已下载该帧（相机 ' + (S.framesHits[0].cam || '?') + '）'
+        : '连续 ' + S.checked + ' 帧全部干净（' + secs + 's，画布读回）→ 块不在画布' +
+          '；若眼睛仍见黑块，把窗口拖动一下：块跟着窗口走=合成层，钉在屏幕原位=扫描输出/驱动';
+      console.log('[streak] ' + text, S.framesHits);
+      _streakEmit(text, S.hits > 0, true);
+      const out = { checked: S.checked, hits: S.hits, frames: S.framesHits, png: S.first, err: S.err };
+      window.__lastStreak = out;
+      const done = S.resolve;
+      _streak = null;
+      if (done) done(out);
+    }
   }
 
   /* 单点取证（Shift + 点击画面）：判读屏幕某点在**画布**里究竟是什么值，
@@ -5140,12 +5580,34 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
     if (req) req.resolve(res);
   }
 
+  /* 太阳掩膜是否需要绘制（20261129，黑块 P3 配套）：太阳中心投影已在画面外、
+   * 且 9R 外冕的屏幕半径也够不到屏幕时返回 false。保守取向——任何不确定分支
+   * （无 entry、距离异常、相机矩阵未就绪）都返回 true，宁可多画一趟。 */
+  const _sunMaskP = new THREE.Vector3();
+  let _sunMaskSkips = 0;   // 累计跳过次数（调试探针：验证掩膜跳过是否按预期生效）
+  function sunMaskNeeded() {
+    const se = registry.get('sun');
+    if (!se || !se.group) return true;
+    const g = se.group.position;
+    const d = Math.hypot(g.x, g.y, g.z);
+    if (!(d > SUN_RADIUS * 2)) return true;      // 贴近太阳/异常 → 保守绘制
+    _sunMaskP.set(g.x, g.y, g.z).project(camera);
+    if (_sunMaskP.z > 1) return false;           // 在相机身后
+    // 9R 外冕在 NDC 里的半径（tan 近似，竖向基准）；横向按 aspect 换算后取保守上界
+    const halfTan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const ry = (SUN_RADIUS * 9) / d / halfTan;
+    const rx = ry / Math.max(0.2, Math.min(1, camera.aspect || 1));
+    return Math.abs(_sunMaskP.x) < 1 + rx && Math.abs(_sunMaskP.y) < 1 + ry;
+  }
+
   function renderPost() {
     ensurePost();
     const P = post;
     // drawing buffer 尺寸漂移兜底（如嵌入式内核改背衬缩放而不派发 resize 事件）
+    // 20261129：补高度比较——旧条件只看宽度，窗口「只改高」时 rtScene/rtLDR 保持
+    // 旧高度，合成与 FXAA 的 uv 会整体错位（且 depthTexture 与颜色附件尺寸不一致）。
     const size = renderer.getDrawingBufferSize(_postSize);
-    if ((P.rtScene && P.rtScene.width !== size.x) ||
+    if ((P.rtScene && (P.rtScene.width !== _sceneW(size.x) || P.rtScene.height !== _sceneW(size.y))) ||
         P.rtSun.width !== (size.x >> 1) || P.rtSun.height !== (size.y >> 1)) resizePost();
     // 真 HDR 管线门禁：开关 && 真实光照 && 浮点 RT 就绪（__forceDirect 逃生）
     const hdrRT = !!(P.rtScene && hdrEnabled && realisticOn && !window.__forceDirect);
@@ -5171,15 +5633,25 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
     //        泛光随几何同步消退、地球可正常挡住泛光——2026-10-05 用户反馈）。
     //        壳心亮核被日面深度挡掉与画布语义一致；显式清屏后 WebKit 实测
     //        （Playwright WebKit）壳完整渲染，早前的掩膜暗缺陷不再复现。
+    //    20261129（黑块 P3）：太阳整颗落在画面外时掩膜两趟整段跳过——太阳不进
+    //        bloom 源，唯一要做的只是把 rtSun 清空（否则 2c 加色会叠上一帧的
+    //        太阳残影）。远景土星视角常驻此状态，每帧省两次全场景 render。
+    const sunOn = sunMaskNeeded();
+    if (!sunOn) _sunMaskSkips++;
     camera.layers.set(2);
     scene.overrideMaterial = P.blackMat;
     renderer.setRenderTarget(P.rtSun);
-    renderer.render(scene, camera);
+    if (sunOn) {
+      renderer.render(scene, camera);
+      scene.overrideMaterial = null;
+      camera.layers.set(1);
+      renderer.autoClear = false;
+      renderer.render(scene, camera);
+      renderer.autoClear = true;
+    } else {
+      renderer.clear(true, true, false);   // 颜色 + 深度（rtSun 带深度缓冲）
+    }
     scene.overrideMaterial = null;
-    camera.layers.set(1);
-    renderer.autoClear = false;
-    renderer.render(scene, camera);
-    renderer.autoClear = true;
     camera.layers.set(0);
     // 2c) 过亮提取 → 加色进 rtSun（bloom 源 = 太阳掩膜 ∪ 亮度超阈值区域）：
     //     RT 源 rtScene（×uE 折曝光后亮度选权重）；回退源画布副本（已含曝光）。
@@ -5239,9 +5711,12 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
       renderer.autoClear = false;
       postPass(P.matComp, null);
       renderer.autoClear = true;
+      presentFXAA();   // 兼容呈现：无 MSAA 时对「场景+泛光」的合成结果补 FXAA
     }
+    if (blitCtx) presentBlit();      // ?blit=1：换呈现路径（合成层 A/B）
     if (_pointReq) runPointDiag();
     if (_diagReq) runDiag();   // 帧末取证（此时画布内容仍是本帧的）
+    if (_streak) _streakTick(); // 连续帧监测（?streak=1）
   }
 
   function render() {
@@ -5253,8 +5728,11 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
                          // 选择随之走解析回退（否则读到冻结的 RT 测光值）
     renderer.setRenderTarget(null);
     renderer.render(scene, camera);
+    presentFXAA();       // 兼容呈现：msaaOn=false 时补一趟 FXAA（msaaOn=true 直接返回）
+    if (blitCtx) presentBlit();
     if (_pointReq) runPointDiag();
     if (_diagReq) runDiag();
+    if (_streak) _streakTick();
   }
 
   // ---------- labels（item 11：大天体标签上移不遮挡模型 + 遮挡剔除；
@@ -5415,9 +5893,17 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
     get hdrLumS() { return hdrLumS; },         // 聚焦天体盒实测亮度（-1=无有效盒）
     get hdrPathActive() { return hdrPathOn; }, // 上一帧 HDR 实际走 RT 管线？(false=回退直绘；HUD 徽标自证，20261010m)
     get hdrSafeMode() { return hdrSafeMode; },  // HDR 安全模式（不建全分辨率 16F rtScene）
+    get sunMaskSkips() { return _sunMaskSkips; },   // 太阳掩膜累计跳过帧数（20261129 P3 验证）
+    get msaaOn() { return msaaOn; },            // 画布 MSAA 是否开启（?noaa=1 关闭；黑块定层 A/B）
+    get gpuLabel() { return gpuLabel || (probeGPUString(), gpuLabel = shortenGPU(gpuStr)); },
+    get gpuString() { return probeGPUString(); },   // 完整 UNMASKED_RENDERER_WEBGL（后端/型号取证）
+    get aaMode() { return msaaOn ? 'MSAA' : 'FXAA'; },
+    get noOverlay() { return noOverlay; },      // 画布是否已排除硬件 overlay（20261129f）
     setHdrSafeMode,                             // 切换安全模式（重建后处理链；HUD 徽标 RT/回退 自证）
     diagBlack,                                  // 黑块取证：画布 + rtLDR 零块检测 + 画布快照下载
     diagAt,                                     // 单点取证：屏幕坐标 → 画布像素 + 该点最上层 DOM（Shift+点击）
+    diagStreak,                                 // 连续帧监测：逐帧扫 N 帧，命中即存 PNG（?streak=N）
+    get blitOn() { return !!blitCtx; },          // ?blit=1 呈现旁路是否启用
     get glLost() { return glLostCount; },      // WebGL 上下文丢失次数（0 = 从未丢失）
     analyticKey: analyticHdrKey,               // 解析测光估计（回退路径同款，调试标定）
     analyticSubject: analyticSubjectLum,       // 解析聚焦天体亮度估计（回退路径）
@@ -5435,6 +5921,7 @@ function writeTailLine(line, i0, i1, t, recent, frameBody) {
     get postDebug() { return post; },          // 后处理链状态（调试：hdr/rtSun/uniforms）
     get rendererRef() { return renderer; },    // 调试探针：WebGLRenderer 句柄（program dump）
     get liveEnvRT() { return liveCubeRT; },    // 调试探针：实时环境 cube RT（readback/标定）
+    get liveEnvBakes() { return liveEnvBakes; },   // 累计烘焙次数（20261129 P3 屏幕尺寸门控验证）
     get ringOccU() { return ringOccU; },       // 轨迹线解析环遮挡 uniforms（调试/AB 对照）
     get ringOccList() { return ringOccList; },
     setCameraWorld(v) { camWorld.x = v[0]; camWorld.y = v[1]; camWorld.z = v[2]; },

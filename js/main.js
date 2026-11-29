@@ -178,7 +178,15 @@
     const hdr = hdrOn ? (pathLabel ? ` + HDR(${pathLabel})` : ' + HDR') : '';
     // 追加 scene 版本号：截图自证运行版本（20261010h，排查「改了没生效」的缓存歧义）
     const ver = (window.CassiniVersions && window.CassiniVersions.scene) || '?';
-    hudRender.innerHTML = `渲染: <b>${mode}${hdr}</b> · ${ver}`;
+    // 20261129d：GPU + ANGLE 后端 + 抗锯齿方式上图。黑块是设备相关的（骁龙/麒麟
+    // 正常、i5-13500H 核显出块），远程排查必须先能看清「哪块 GPU、哪个后端、
+    // MSAA 还是 FXAA」——否则每轮都要反问用户。
+    // 20261129f：noOVL = 画布已排除硬件 overlay 提升（黑块若在此模式下消失，
+    // 根因即合成/扫描输出层）。设备相关故障必须能从截图自证当前呈现方式。
+    const gpu = scene.gpuLabel ? ` · ${scene.gpuLabel}` : '';
+    const ovl = scene.noOverlay ? ' · noOVL' : '';
+    hudRender.innerHTML = `渲染: <b>${mode}${hdr}</b> · ${ver} ` +
+      (gpu ? `<span class="hud-sub">${gpu.slice(1)} · AA ${scene.aaMode}${ovl}</span>` : '');
   }
   syncRenderBadge();
   lightBtn.addEventListener('click', () => {
@@ -342,6 +350,23 @@
     el.classList.toggle('bad', !!d.bad);
     clearTimeout(el._hide);
     el._hide = setTimeout(() => el.classList.remove('show'), 7000);
+  });
+
+  // 连续帧监测浮层（20261129g，`?streak=N` / CassiniScene.diagStreak）：
+  // 监测期间常驻，结束后 12 s 淡出（有命中则留 30 s，方便截图取证）。
+  window.addEventListener('cassini-streak', (ev) => {
+    const d = ev.detail || {};
+    let el = document.getElementById('streak-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'streak-toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = d.text || '';
+    el.classList.add('show');
+    el.classList.toggle('bad', !!d.bad);
+    clearTimeout(el._hide);
+    if (d.done) el._hide = setTimeout(() => el.classList.remove('show'), d.bad ? 30000 : 12000);
   });
 
   // HUD
