@@ -1124,6 +1124,18 @@ body.event-open:not(.event-folded) #event-fab {
   transition: color .4s var(--ease), opacity .35s var(--ease), visibility 0s .35s;
 }
 
+/* 极窄屏兜底（≤340px，如 320px 老机型）：顶栏三块（标题 128 + 跟随胶囊 71 + 三个 32px
+   圆钮 108）在 320px 下合计溢出 7px，最右 ⓘ 会被裁掉一半。这里整体收窄一档。
+   注：跟随按钮文案已从「跟随 Cassini」缩短为「Cassini」——旧文案在 flex 压缩到 71px 时
+   会折成「跟随 / Cassini」两行并顶出胶囊，这是移动端窄屏最常见的错位来源。 */
+@media (max-width: 340px) {
+  #brand h1 { font-size: 12.5px; }
+  #view-buttons .view-btn { height: 30px; padding: 0 9px; }
+  #hud-right { gap: 4px; }
+  #hud-toggle, #btn-help, #btn-settings, #btn-fullscreen { width: 30px; height: 30px; }
+  #hud-toggle svg, #btn-help svg, #btn-settings svg, #btn-fullscreen svg { width: 15px; height: 15px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
